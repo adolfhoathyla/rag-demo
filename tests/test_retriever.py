@@ -6,24 +6,98 @@ from src.rag.retriever import MedicalRetriever
 
 def test_retriever_rejects_unrelated_question():
     retriever = MedicalRetriever(Path("data/processed/combined.jsonl"))
-    assert retriever.retrieve("Qual é a capital da França?", limit=2) == []
+    assert retriever.retrieve("What is the capital of France?", limit=2) == []
+
+
+def test_retriever_keeps_single_term_medical_query():
+    retriever = MedicalRetriever(Path("data/synthetic_medical.jsonl"))
+    documents = retriever.retrieve("sepsis", limit=2)
+    assert documents
+    assert "sepsis" in documents[0].page_content.lower()
 
 
 def test_assistant_returns_no_evidence_for_unrelated_question():
     assistant = RAGAssistant(Path("data/processed/combined.jsonl"))
-    result = assistant.answer("Qual é a capital da França?")
+    result = assistant.answer("What is the capital of France?")
     assert result["sources"] == []
-    assert "evidência" in result["answer"].lower()
+    assert "enough evidence" in result["answer"].lower()
+    assert result["generation_mode"] == "no_evidence"
 
 
-def test_assistant_formats_translated_answer_in_portuguese():
+def test_synthetic_dataset_retrieves_exam_pending_context_without_challenge_pages():
+    retriever = MedicalRetriever(Path("data/synthetic_medical.jsonl"))
+    documents = retriever.retrieve(
+        "How should a pending laboratory test be handled before making a decision?",
+        limit=2,
+    )
+    assert documents
+    assert "Complete blood count" in documents[0].page_content
+    assert all("document" not in document.metadata for document in documents)
+
+
+def test_retriever_combines_public_and_additional_synthetic_datasets():
+    retriever = MedicalRetriever(
+        Path("data/processed/combined.jsonl"),
+        additional_dataset_paths=(Path("data/synthetic_medical.jsonl"),),
+    )
+    documents = retriever.retrieve(
+        "How should a pending laboratory test be handled before making a decision?",
+        limit=2,
+    )
+    assert documents
+    assert documents[0].metadata["source"] == "Synthetic lab workflow"
+    assert "Complete blood count" in documents[0].page_content
+
+
+def test_assistant_marks_successful_local_generation():
+    assistant = RAGAssistant(Path("data/synthetic_medical.jsonl"))
+    assistant.language_model = type("Model", (), {
+        "generate": lambda self, question, context: (
+            "The team should confirm the order, check the laboratory system, "
+            "and assess whether there is clinical urgency."
+        ),
+    })()
+    result = assistant.answer(
+        "How should a pending laboratory test be handled before making a decision?"
+    )
+    assert result["generation_mode"] == "local_model"
+    assert result["sources"]
+
+
+def test_assistant_formats_generated_answer_in_english():
+    assistant = RAGAssistant(Path("data/synthetic_medical.jsonl"))
+    result = assistant._format_generated_answer(
+        "The team should confirm the order and check the laboratory system."
+    )
+    assert result.startswith("Based on the retrieved sources")
+    assert "Human validation is required" in result
+
+
+def test_assistant_falls_back_when_generation_is_ungrounded():
+    assistant = RAGAssistant(Path("data/synthetic_medical.jsonl"))
+    assistant.language_model = type("Model", (), {
+        "generate": lambda self, question, context: (
+            "Pending laboratory testing caused by economic investment systems, "
+            "imposed rights, and unrelated determinations."
+        ),
+    })()
+    result = assistant.answer(
+        "How should a pending laboratory test be handled before making a decision?"
+    )
+    assert result["generation_mode"] == "rag_fallback"
+    assert "The team should confirm the order" in result["answer"]
+    assert "RAG fallback" in result["answer"]
+    assert result["sources"] == ["Synthetic lab workflow"]
+
+
+def test_assistant_translates_portuguese_question_before_retrieval():
     assistant = RAGAssistant(Path("data/processed/combined.jsonl"))
-    assistant.translator = type("Translator", (), {
-        "translate": lambda self, text: "A prostatite pode causar dor ao urinar.",
+    assistant.query_translator = type("Translator", (), {
+        "translate": lambda self, text: "What are the symptoms of prostate cancer?",
     })()
     result = assistant.answer("Quais são os sintomas do câncer de próstata?")
-    assert "Com base nas fontes recuperadas" in result["answer"]
-    assert "A prostatite pode causar dor ao urinar" in result["answer"]
+    assert result["sources"]
+    assert "prostate" in result["context"].lower()
 
 
 def test_retriever_keeps_relevant_medical_question():
@@ -35,7 +109,7 @@ def test_retriever_keeps_relevant_medical_question():
 
 def test_retriever_does_not_return_prostate_for_flu_question():
     retriever = MedicalRetriever(Path("data/processed/combined.jsonl"))
-    documents = retriever.retrieve("Quais são os sintomas da gripe comum?", limit=5)
+    documents = retriever.retrieve("What are the symptoms of common flu?", limit=5)
     assert documents
     combined = " ".join(document.page_content.lower() for document in documents)
     assert "prostate" not in combined
@@ -44,22 +118,21 @@ def test_retriever_does_not_return_prostate_for_flu_question():
 
 def test_assistant_returns_english_excerpt_when_translation_unavailable():
     assistant = RAGAssistant(Path("data/processed/combined.jsonl"))
-    assistant.translator = None
-    result = assistant.answer("Quais são os sintomas da gripe comum?")
-    assert "Based on the retrieved sources" in result["answer"]
-    assert "Human validation" in result["answer"]
+    result = assistant.answer("What are the symptoms of common flu?")
+    assert "RAG fallback" in result["answer"]
+    assert "human validation" in result["answer"].lower()
     assert result["sources"]
 
 
-def test_assistant_prefers_english_over_generic_when_translation_fails():
+def test_assistant_fails_closed_when_question_translation_fails():
     assistant = RAGAssistant(Path("data/processed/combined.jsonl"))
-    assistant.translator = type("Translator", (), {
+    assistant.query_translator = type("Translator", (), {
         "translate": lambda self, text: "",
     })()
     result = assistant.answer("Quais são os sintomas da gripe comum?")
-    assert "Based on the retrieved sources" in result["answer"]
-    assert "não consegui traduzir" not in result["answer"].lower()
-    assert result["sources"]
+    assert result["generation_mode"] == "no_evidence"
+    assert not result["sources"]
+    assert "couldn't translate" in result["answer"]
 
 
 def test_retriever_loads_challenge_pdf():

@@ -31,6 +31,7 @@ training = [
   "peft>=0.14",
   "trl>=0.13",
 ]
+translation = ["transformers>=4.48"]
 dev = ["pytest>=8.3", "pytest-cov>=6.0", "ruff>=0.8"]
 
 [tool.pytest.ini_options]

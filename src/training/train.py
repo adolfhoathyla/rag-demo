@@ -1,16 +1,18 @@
-"""Fine-tuning opcional com QLoRA/PEFT.
+"""Fine-tuning demonstrativo com LoRA/PEFT.
 Execute somente após instalar a dependência extra 'training'.
 """
 
 import argparse
 from pathlib import Path
 
+from src.rag.model_client import SYSTEM_PROMPT
+
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", type=Path, default=Path("data/processed/splits/train.jsonl"))
     parser.add_argument("--model", default="HuggingFaceTB/SmolLM2-135M-Instruct")
-    parser.add_argument("--output", type=Path, default=Path("outputs/qlora-adapter"))
+    parser.add_argument("--output", type=Path, default=Path("outputs/lora-adapter-chat-template"))
     parser.add_argument("--max-samples", type=int, default=500)
     parser.add_argument("--max-steps", type=int, default=100)
     args = parser.parse_args()
@@ -41,8 +43,24 @@ def main() -> None:
     ))
 
     def format_example(row):
-        prompt = f"{row['instruction']}\nContexto: {row['input']}"
-        return {"text": f"<s>[INST] {prompt} [/INST] {row['output']}</s>"}
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": (
+                    f"Context:\n{row.get('input', '')}\n\n"
+                    f"Question: {row['instruction']}"
+                ),
+            },
+            {"role": "assistant", "content": row["output"]},
+        ]
+        return {
+            "text": tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=False,
+            )
+        }
 
     dataset = dataset.map(format_example)
     trainer = SFTTrainer(

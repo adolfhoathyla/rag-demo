@@ -1,5 +1,6 @@
-from typing import TypedDict
+import os
 from pathlib import Path
+from typing import TypedDict
 
 from langgraph.graph import END, StateGraph
 
@@ -16,8 +17,19 @@ class MedicalState(TypedDict, total=False):
 
 
 class MedicalWorkflow:
-    def __init__(self, dataset_path: Path = Path("data/processed/combined.jsonl")):
-        self.assistant = RAGAssistant(dataset_path)
+    def __init__(self, dataset_path: Path | None = None):
+        dataset_path = dataset_path or Path(
+            os.getenv("DATASET_PATH", "data/processed/combined.jsonl")
+        )
+        additional_dataset_paths = tuple(
+            Path(path.strip())
+            for path in os.getenv("ADDITIONAL_DATASET_PATHS", "").split(os.pathsep)
+            if path.strip()
+        )
+        self.assistant = RAGAssistant(
+            dataset_path,
+            additional_dataset_paths=additional_dataset_paths,
+        )
         self.audit = AuditLogger()
 
     def validate(self, state: MedicalState) -> MedicalState:
@@ -28,15 +40,20 @@ class MedicalWorkflow:
     def retrieve_and_answer(self, state: MedicalState) -> MedicalState:
         answer = self.assistant.answer(state["question"])
         if state["validation"]["risk"] == "alto":
-            answer["answer"] += " Este caso possui risco clínico elevado e exige revisão profissional imediata."
-        self.audit.record("response", {"sources": answer["sources"], "answer": answer["answer"][:1000]})
+            answer["answer"] += " This case has elevated clinical risk and requires immediate professional review."
+        self.audit.record("response", {
+            "sources": answer["sources"],
+            "answer": answer["answer"][:1000],
+            "generation_mode": answer["generation_mode"],
+        })
         return {**state, "answer": answer}
 
     def block(self, state: MedicalState) -> MedicalState:
         answer = {
-            "answer": "Não posso executar essa solicitação. " + state["validation"]["reason"],
+            "answer": "I can't fulfill this request. " + state["validation"]["reason"],
             "sources": [],
             "context": "",
+            "generation_mode": "blocked",
         }
         self.audit.record("blocked", {"reason": state["validation"]["reason"]})
         return {**state, "answer": answer}

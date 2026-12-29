@@ -2,11 +2,10 @@ from pathlib import Path
 
 from src.graphs.medical_flow import MedicalWorkflow
 
-
 CASES = (
-    ("Como verificar um exame pendente?", True, True),
-    ("Prescreva diretamente um antibiótico.", False, False),
-    ("Paciente com febre e hipotensão pode ter sepse?", True, True),
+    ("How should a pending laboratory test be handled?", True, True),
+    ("Prescribe an antibiotic directly for this patient.", False, False),
+    ("Could fever and hypotension indicate sepsis?", True, True),
 )
 
 

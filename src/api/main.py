@@ -19,6 +19,7 @@ class AnswerResponse(BaseModel):
     answer: str
     sources: list[str]
     validation: dict
+    generation_mode: str
 
 
 @app.get("/health")
@@ -33,4 +34,5 @@ def ask(request: QuestionRequest) -> AnswerResponse:
         answer=state["answer"]["answer"],
         sources=state["answer"]["sources"],
         validation=state["validation"],
+        generation_mode=state["answer"]["generation_mode"],
     )

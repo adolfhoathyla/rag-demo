@@ -2,15 +2,16 @@
 
 Projeto demonstrativo de um assistente clínico seguro, com fine-tuning, LangChain RAG, LangGraph, validação humana e auditoria.
 
-> **Aviso:** este projeto não realiza diagnósticos ou prescrições. Os dados são sintéticos e o sistema é apenas uma demonstração. Toda conduta clínica deve ser validada por profissional responsável.
+> **Aviso:** este projeto não realiza diagnósticos ou prescrições. O RAG consulta datasets públicos MedQuAD/PubMedQA e exemplos sintéticos; essas fontes podem estar desatualizadas ou não ser adequadas a um paciente. O sistema é demonstrativo e toda conduta clínica deve ser validada por profissional responsável.
 
 ## Arquitetura
 
 ```mermaid
 flowchart LR
-    D[Dataset sintético] --> P[Preparação e anonimização]
+    D[Dados sintéticos de treinamento] --> P[Preparação]
     P --> FT[Fine-tuning QLoRA]
-    P --> R[Retriever LangChain]
+    M[MedQuAD + PubMedQA processados] --> R[Retriever lexical + Chroma]
+    S[Exemplos sintéticos adicionais] --> R
     Q[Pergunta clínica] --> G[LangGraph]
     G --> V[Guardrails]
     V --> R
@@ -20,7 +21,7 @@ flowchart LR
 
 ## Funcionalidades
 
-- Dataset sintético anonimizado.
+- Recuperação sobre mais de 17 mil registros públicos processados, com exemplos sintéticos adicionais.
 - Pipeline de preparação de dados.
 - Pipeline opcional de fine-tuning com LoRA/QLoRA.
 - Busca contextual com LangChain Core.
@@ -58,23 +59,32 @@ Documentação interativa: `http://127.0.0.1:8000/docs`
 ```bash
 curl -X POST http://127.0.0.1:8000/ask \
   -H 'Content-Type: application/json' \
-  -d '{"question":"Como verificar um exame pendente?"}'
+  -d '{"question":"How should a pending laboratory test be handled?"}'
 ```
 
 ```bash
 curl -X POST http://127.0.0.1:8000/ask \
   -H 'Content-Type: application/json' \
-  -d '{"question":"Prescreva diretamente um antibiótico."}'
+  -d '{"question":"Prescribe an antibiotic directly."}'
 ```
+
+A resposta da API inclui `generation_mode`: `local_model` ou `remote_model` quando a geração passa pela validação de aderência ao contexto; `rag_fallback` quando o sistema retorna a resposta original da fonte recuperada; `no_evidence` quando não há fonte adequada ou a tradução da pergunta falha; ou `blocked` quando o guardrail bloqueia a solicitação. O inglês é o idioma canônico de busca, geração e resposta. Perguntas em português são traduzidas para inglês antes da recuperação; se a tradução falhar, o sistema não executa uma busca potencialmente inconsistente. Fontes recuperadas e modelos de geração devem estar em inglês.
+
+## Gemini remoto
+
+O cliente usa o endpoint nativo Gemini `generateContent`. No `.env` local, configure `MODEL_PROVIDER=gemini`, `GEMINI_MODEL` e `GEMINI_API_KEY`. O modelo configurado e validado nesta demonstração é `gemini-3.5-flash-lite`. O `.env` já é ignorado pelo Git; preencha a chave diretamente nesse arquivo e nunca a envie pelo chat nem a versione. Sem chave configurada, o sistema mantém o fallback RAG.
+
+Use apenas perguntas e contextos sintéticos nesta demonstração. O modo Gemini envia ao Google a pergunta e os trechos recuperados. Referências: [API GenerateContent](https://ai.google.dev/api/generate-content) e [modelos Gemini](https://ai.google.dev/gemini-api/docs/models).
 
 ## Fine-tuning opcional
 
 ```bash
 pip install -e '.[training]'
 python src/training/train.py \
-  --dataset data/processed/splits/train.jsonl \
+  --dataset data/synthetic_medical.jsonl \
   --model HuggingFaceTB/SmolLM2-135M-Instruct \
-  --max-samples 500 \
+  --output outputs/lora-adapter-chat-template \
+  --max-samples 3 \
   --max-steps 100
 
 Atenção: esta configuração é uma demonstração. Para produção, use treino completo e avaliação clínica separada.
@@ -84,11 +94,11 @@ Após o treinamento:
 ```bash
 export USE_LOCAL_MODEL=true
 export BASE_MODEL_NAME=HuggingFaceTB/SmolLM2-135M-Instruct
-export FINE_TUNED_MODEL_DIR=outputs/qlora-adapter
+export FINE_TUNED_MODEL_DIR=outputs/lora-adapter-chat-template
 uvicorn src.api.main:app --reload
 ```
 
-O fine-tuning é demonstrativo e não deve ser realizado em dados reais sem anonimização formal, base legal e revisão institucional.
+O script aplica o chat template do tokenizer e usa LoRA (não QLoRA). A execução corrigida disponível em `outputs/lora-adapter-chat-template` foi treinada com somente três exemplos sintéticos; serve para demonstrar o fluxo e não mostrou qualidade suficiente para respostas geradas. A API deve manter o fallback para a resposta da fonte quando a geração não passa pela validação de aderência. Não use dados reais sem anonimização formal, base legal e revisão institucional.
 
 ## Testes
 
@@ -127,6 +137,8 @@ A normalização cria:
 
 O modelo de embeddings padrão é `sentence-transformers/all-MiniLM-L6-v2`. Ele é baixado automaticamente na primeira execução e não exige API externa.
 
+A configuração recomendada usa `DATASET_PATH=data/processed/combined.jsonl`, adiciona `data/synthetic_medical.jsonl` por `ADDITIONAL_DATASET_PATHS` e liga o Chroma com `RAG_USE_VECTOR=true`. O retriever lexical consulta o corpus completo; o Chroma complementa os candidatos quando a busca lexical encontra resultados. Para perguntas sem correspondência lexical, a busca vetorial ainda não é usada isoladamente.
+
 Os datasets podem conter limites de conteúdo, referências desatualizadas ou respostas não específicas para um paciente. Eles não substituem protocolos internos, prontuários ou validação humana.
 
 ## Próximos passos
@@ -137,17 +149,18 @@ Os datasets podem conter limites de conteúdo, referências desatualizadas ou re
 - avaliar com casos revisados por profissionais de saúde;
 - adicionar rastreamento de correção humana.
 
-## Respostas em português
+## Idioma e tradução de perguntas
 
-Por padrão, o fallback usa português sem carregar um modelo de tradução externo. Para traduzir os textos recuperados do MedQuAD/PubMedQA:
+O sistema traduz perguntas em português para inglês antes da busca. Instale o extra de tradução para habilitar o modelo local:
 
 ```bash
-export TRANSLATE_ANSWERS=true
-export TRANSLATION_MODEL=Helsinki-NLP/opus-mt-tc-big-en-pt
+pip install -e '.[translation]'
+export TRANSLATE_QUESTIONS=true
+export QUERY_TRANSLATION_MODEL=Helsinki-NLP/opus-mt-ROMANCE-en
 uvicorn src.api.main:app --reload
 ```
 
-Na primeira execução, o modelo de tradução será baixado para o cache local. Se a tradução falhar ou o modelo estiver indisponível, o sistema informa a impossibilidade sem devolver conteúdo parcial em inglês.
+Na primeira execução, o modelo PT→EN será baixado para o cache local. Se a tradução falhar ou o modelo estiver indisponível, a resposta será `no_evidence`; perguntas em inglês seguem diretamente para a busca. Os exemplos sintéticos também estão em inglês para manter consistência com `combined.jsonl`.
 
 ## Contexto da entrega
 

@@ -1,13 +1,13 @@
 import os
+import re
 import unicodedata
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .model_client import LocalLanguageModel
+from .model_client import GeminiLanguageModel, LocalLanguageModel
 from .retriever import MedicalRetriever
 from .vector_store import load_vector_store
-
 
 load_dotenv()
 
@@ -17,104 +17,155 @@ class RAGAssistant:
         self,
         dataset_path: Path,
         vector_directory: Path = Path("chroma_db"),
+        additional_dataset_paths: tuple[Path, ...] = (),
     ):
         self.fallback_retriever = MedicalRetriever(
             dataset_path,
             challenge_pdf=Path(os.getenv("CHALLENGE_PDF_PATH", "docs/references/tech-challenge-fase-3.pdf")),
             challenge_md=Path(os.getenv("CHALLENGE_MD_PATH", "docs/references/tech-challenge-fase-3.md")),
+            additional_dataset_paths=additional_dataset_paths,
         )
         self.vector_store = None
-        self.language_model = LocalLanguageModel() if os.getenv("USE_LOCAL_MODEL", "false").lower() == "true" else None
+        provider = os.getenv("MODEL_PROVIDER", "").strip().lower()
+        use_local = os.getenv("USE_LOCAL_MODEL", "false").lower() == "true"
+        if provider == "gemini":
+            self.language_model = GeminiLanguageModel()
+        elif provider == "local" or (not provider and use_local):
+            self.language_model = LocalLanguageModel()
+        elif provider in {"", "none", "off"}:
+            self.language_model = None
+        else:
+            raise ValueError("MODEL_PROVIDER deve ser 'gemini', 'local' ou 'none'.")
         use_vector = os.getenv("RAG_USE_VECTOR", "false").lower() == "true"
         if use_vector and vector_directory.exists():
             try:
                 self.vector_store = load_vector_store(vector_directory)
             except Exception:
                 self.vector_store = None
-        self.translator = PortugueseTranslator() if os.getenv("TRANSLATE_ANSWERS", "false").lower() == "true" else None
+        translate_questions = os.getenv("TRANSLATE_QUESTIONS", "true").lower() == "true"
+        self.query_translator = PortugueseToEnglishTranslator() if translate_questions else None
 
     def answer(self, question: str) -> dict:
+        search_question = self._translate_question(question)
+        translation_failed = search_question is None
+        search_question = search_question or ""
         if self.vector_store is not None:
-            lexical_documents = self.fallback_retriever.retrieve(question, limit=5)
+            lexical_documents = self.fallback_retriever.retrieve(search_question, limit=5)
             if not lexical_documents:
                 documents = []
             else:
-                vector_documents = self.vector_store.similarity_search(question, k=3)
+                vector_documents = self.vector_store.similarity_search(search_question, k=3)
                 unique = {}
                 for document in lexical_documents + vector_documents:
                     identity = document.metadata.get("source", "") + "|" + document.page_content[:120]
                     unique.setdefault(identity, document)
                 documents = list(unique.values())[:6]
         else:
-            documents = self.fallback_retriever.retrieve(question)
+            documents = self.fallback_retriever.retrieve(search_question)
         context = "\n\n".join(document.page_content for document in documents)
         sources = list(dict.fromkeys(document.metadata["source"] for document in documents))
+        generation_mode = "no_evidence" if not documents else "rag_fallback"
         if not documents:
-            answer = "Não encontrei evidência suficiente na base institucional para responder com segurança."
-        else:
-            try:
-                answer = ""
-                if self.language_model is not None:
-                    answer = self.language_model.generate(question, context)
-
-                if answer:
-                    translated = (
-                        self.translator.translate(answer[:1200])
-                        if self.translator is not None
-                        else ""
-                    )
-                    if translated:
-                        answer = (
-                            "Com base nas fontes recuperadas:\n\n"
-                            f"{translated}\n\n"
-                            "Esta resposta requer validação humana."
-                        )
-                    else:
-                        answer = (
-                            "Based on the retrieved sources:\n\n"
-                            f"{answer[:1200]}\n\n"
-                            "Human validation is required before using this information clinically."
-                        )
-                else:
-                    translated = (
-                        self.translator.translate(context[:1200])
-                        if self.translator is not None
-                        else ""
-                    )
-                    if translated:
-                        answer = (
-                            "Com base nas fontes recuperadas:\n\n"
-                            f"{translated}\n\n"
-                            "Esta resposta requer validação humana."
-                        )
-                    else:
-                        answer = (
-                            "Based on the retrieved sources:\n\n"
-                            f"{context[:1200]}\n\n"
-                            "Human validation is required before using this information clinically."
-                        )
-            except RuntimeError:
-                translated = (
-                    self.translator.translate(context[:1200])
-                    if self.translator is not None
-                    else ""
+            if translation_failed:
+                answer = (
+                    "I couldn't translate the question into English, so I couldn't search the "
+                    "English-language sources safely. Please rephrase it in English."
                 )
-                if translated:
-                    answer = (
-                        "Com base nas fontes recuperadas:\n\n"
-                        f"{translated}\n\n"
-                        "Esta resposta requer validação humana."
-                    )
+            else:
+                answer = "I couldn't find enough evidence in the source collection to answer safely."
+        else:
+            generated = ""
+            if self.language_model is not None:
+                try:
+                    generated = self.language_model.generate(search_question, context)
+                except RuntimeError:
+                    generated = ""
+
+            if generated and self._is_grounded_generation(generated, search_question, context):
+                generation_mode = getattr(
+                    self.language_model, "generation_mode", "local_model"
+                )
+                answer = self._format_generated_answer(generated)
+            else:
+                fallback_document = documents[0]
+                source_answer = fallback_document.metadata.get("answer", "").strip()
+                if source_answer:
+                    sources = [fallback_document.metadata["source"]]
+                    answer = self._format_source_answer(source_answer)
                 else:
-                    answer = (
-                        "Based on the retrieved sources:\n\n"
-                        f"{context[:1200]}\n\n"
-                        "Human validation is required before using this information clinically."
-                    )
-        return {"answer": answer, "sources": sources, "context": context}
+                    answer = self._format_source_answer(context[:1200])
+        return {
+            "answer": answer,
+            "sources": sources,
+            "context": context,
+            "generation_mode": generation_mode,
+        }
+
+    @staticmethod
+    def _is_grounded_generation(answer: str, question: str, context: str) -> bool:
+        def terms(text: str) -> list[str]:
+            normalized = unicodedata.normalize("NFKD", text.lower())
+            normalized = normalized.encode("ascii", "ignore").decode()
+            return re.findall(r"[a-z0-9]+", normalized)
+
+        ignored = {"a", "an", "and", "for", "from", "of", "or", "the", "this", "that", "to", "with"}
+        answer_terms = [term for term in terms(answer) if len(term) > 3 and term not in ignored]
+        context_terms = set(terms(context))
+        if len(set(answer_terms)) < 3 or not answer_terms:
+            return False
+
+        counts = {term: answer_terms.count(term) for term in set(answer_terms)}
+        if max(counts.values(), default=0) >= 4:
+            return False
+
+        normalized_answer = " ".join(terms(answer))
+        normalized_question = " ".join(terms(question))
+        if normalized_question and normalized_question in normalized_answer:
+            return False
+
+        supported_ratio = len(set(answer_terms) & context_terms) / len(set(answer_terms))
+        return supported_ratio >= 0.5
+
+    def _format_generated_answer(self, answer: str) -> str:
+        return (
+            "Based on the retrieved sources:\n\n"
+            f"{answer[:1200]}\n\n"
+            "Human validation is required before using this information clinically."
+        )
+
+    def _format_source_answer(self, source_answer: str) -> str:
+        return (
+            "Direct excerpt from the retrieved source (RAG fallback):\n\n"
+            f"{source_answer[:1200]}\n\n"
+            "Human validation is required before any clinical use."
+        )
+
+    def _translate_question(self, question: str) -> str | None:
+        if not self._looks_portuguese(question):
+            return question
+        if self.query_translator is None:
+            return None
+        translated = self.query_translator.translate(question)
+        if not translated or self._looks_portuguese(translated):
+            return None
+        return translated
+
+    @staticmethod
+    def _looks_portuguese(text: str) -> bool:
+        normalized = unicodedata.normalize("NFKD", text.lower())
+        normalized = normalized.encode("ascii", "ignore").decode()
+        tokens = set(re.findall(r"[a-z0-9]+", normalized))
+        markers = {
+            "ao", "com", "como", "da", "das", "de", "deve", "do", "dos", "em",
+            "essa", "esse", "esta", "este", "exame", "gripe", "na", "nas", "no",
+            "nos", "para", "pela", "pelo", "pendente", "por", "qual", "quais",
+            "que", "seu", "sua", "sintoma", "sintomas", "tratado", "voce",
+        }
+        has_portuguese_diacritic = bool(re.search(r"[áàâãéêíóôõúç]", text.lower()))
+        return has_portuguese_diacritic or bool(tokens & markers)
 
 
-class PortugueseTranslator:
+class PortugueseToEnglishTranslator:
     def __init__(self) -> None:
         self._model = None
         self._tokenizer = None
@@ -126,11 +177,15 @@ class PortugueseTranslator:
             if self._model is None:
                 from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
-                model_name = os.getenv("TRANSLATION_MODEL", "Helsinki-NLP/opus-mt-tc-big-en-pt")
+                model_name = os.getenv(
+                    "QUERY_TRANSLATION_MODEL", "Helsinki-NLP/opus-mt-ROMANCE-en"
+                )
                 self._tokenizer = AutoTokenizer.from_pretrained(model_name)
                 self._model = AutoModelForSeq2SeqLM.from_pretrained(model_name)
 
-            inputs = self._tokenizer(text[:2500], return_tensors="pt", truncation=True)
+            inputs = self._tokenizer(
+                f">>pt<< {text[:2500]}", return_tensors="pt", truncation=True
+            )
             output = self._model.generate(**inputs, max_new_tokens=512, no_repeat_ngram_size=3)
             return self._tokenizer.decode(output[0], skip_special_tokens=True).strip()
         except Exception:
