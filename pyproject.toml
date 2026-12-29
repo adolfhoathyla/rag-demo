@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "assistente-medico-challenge"
+version = "0.1.0"
+description = "Assistente médico seguro com fine-tuning, LangChain e LangGraph"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn>=0.34",
+  "pydantic-settings>=2.7",
+  "langchain-core>=0.3",
+  "langgraph>=0.2",
+  "langchain-chroma>=1.1",
+  "langchain-huggingface>=1.2",
+  "chromadb>=1.4",
+  "sentence-transformers>=5.0",
+  "httpx>=0.28",
+  "sentencepiece>=0.2",
+  "sacremoses>=0.1",
+  "python-dotenv>=1.0",
+  "pypdf>=6.0",
+]
+
+[project.optional-dependencies]
+training = [
+  "datasets>=3.2",
+  "transformers>=4.48",
+  "peft>=0.14",
+  "trl>=0.13",
+]
+dev = ["pytest>=8.3", "pytest-cov>=6.0", "ruff>=0.8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
