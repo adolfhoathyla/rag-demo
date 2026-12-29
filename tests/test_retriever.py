@@ -132,7 +132,7 @@ def test_assistant_fails_closed_when_question_translation_fails():
     result = assistant.answer("Quais são os sintomas da gripe comum?")
     assert result["generation_mode"] == "no_evidence"
     assert not result["sources"]
-    assert "couldn't translate" in result["answer"]
+    assert "Não consegui traduzir" in result["answer"]
 
 
 def test_retriever_loads_challenge_pdf():
@@ -143,3 +143,44 @@ def test_retriever_loads_challenge_pdf():
     documents = retriever.retrieve("Quais são os requisitos obrigatórios do Tech Challenge?", limit=5)
     assert documents
     assert any(document.metadata["source"].startswith(("MD:", "PDF:")) for document in documents)
+
+
+def test_retriever_prioritizes_diabetes_type_2_document():
+    retriever = MedicalRetriever(Path("data/processed/combined.jsonl"))
+    documents = retriever.retrieve("What's type 2 of diabetes?", limit=5)
+    assert documents
+    assert documents[0].metadata["source"] == "https://www.nlm.nih.gov/medlineplus/diabetestype2.html"
+    assert "With type 2 diabetes" in documents[0].page_content
+
+
+def test_assistant_translates_answer_to_portuguese_for_portuguese_question():
+    assistant = RAGAssistant(Path("data/processed/combined.jsonl"))
+    assistant.answer_translator = type("Translator", (), {
+        "translate": lambda self, text: "Com base nas fontes consultadas: conteúdo traduzido.",
+    })()
+    result = assistant._translate_answer(
+        "Based on the retrieved sources: translated content.",
+        "Qual é o tipo 2 da diabetes?",
+    )
+    assert result.startswith("Com base nas fontes")
+
+
+def test_assistant_preserves_english_answer_for_english_question():
+    assistant = RAGAssistant(Path("data/processed/combined.jsonl"))
+    answer = "Based on the retrieved sources: content."
+    result = assistant._translate_answer(answer, "What is type 2 diabetes?")
+    assert result == answer
+
+
+def test_assistant_translates_final_answer_for_portuguese_question():
+    assistant = RAGAssistant(Path("data/processed/combined.jsonl"))
+    assistant.language_model = None
+    assistant.query_translator = type("Translator", (), {
+        "translate": lambda self, text: "What is type 2 diabetes?",
+    })()
+    assistant.answer_translator = type("Translator", (), {
+        "translate": lambda self, text: "Com base nas fontes consultadas: conteúdo em português.",
+    })()
+    result = assistant.answer("O que é diabetes tipo 2?")
+    assert "português" in result["answer"]
+    assert result["sources"]

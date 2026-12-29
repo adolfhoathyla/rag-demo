@@ -43,9 +43,12 @@ class RAGAssistant:
             except Exception:
                 self.vector_store = None
         translate_questions = os.getenv("TRANSLATE_QUESTIONS", "true").lower() == "true"
+        translate_answers = os.getenv("TRANSLATE_ANSWERS", "true").lower() == "true"
         self.query_translator = PortugueseToEnglishTranslator() if translate_questions else None
+        self.answer_translator = EnglishToPortugueseTranslator() if translate_answers else None
 
     def answer(self, question: str) -> dict:
+        portuguese_input = self._looks_portuguese(question)
         search_question = self._translate_question(question)
         translation_failed = search_question is None
         search_question = search_question or ""
@@ -68,9 +71,16 @@ class RAGAssistant:
         if not documents:
             if translation_failed:
                 answer = (
-                    "I couldn't translate the question into English, so I couldn't search the "
-                    "English-language sources safely. Please rephrase it in English."
+                    "Não consegui traduzir a pergunta para inglês, portanto não foi possível "
+                    "consultar com segurança as fontes disponíveis. Por favor, reformule a pergunta em inglês."
+                    if portuguese_input
+                    else (
+                        "I couldn't translate the question into English, so I couldn't search the "
+                        "English-language sources safely. Please rephrase it in English."
+                    )
                 )
+            elif portuguese_input:
+                answer = "Não encontrei evidência suficiente na base institucional para responder com segurança."
             else:
                 answer = "I couldn't find enough evidence in the source collection to answer safely."
         else:
@@ -94,8 +104,11 @@ class RAGAssistant:
                     answer = self._format_source_answer(source_answer)
                 else:
                     answer = self._format_source_answer(context[:1200])
+        final_answer = self._translate_answer(answer, question)
+        if not portuguese_input:
+            final_answer = answer
         return {
-            "answer": answer,
+            "answer": final_answer,
             "sources": sources,
             "context": context,
             "generation_mode": generation_mode,
@@ -150,16 +163,26 @@ class RAGAssistant:
             return None
         return translated
 
+    def _translate_answer(self, answer: str, original_question: str) -> str:
+        if not self._looks_portuguese(original_question):
+            return answer
+        if self._looks_portuguese(answer):
+            return answer
+        if self.answer_translator is None:
+            return answer
+        translated = self.answer_translator.translate(answer[:1200])
+        return translated or answer
+
     @staticmethod
     def _looks_portuguese(text: str) -> bool:
         normalized = unicodedata.normalize("NFKD", text.lower())
         normalized = normalized.encode("ascii", "ignore").decode()
         tokens = set(re.findall(r"[a-z0-9]+", normalized))
         markers = {
-            "ao", "com", "como", "da", "das", "de", "deve", "do", "dos", "em",
-            "essa", "esse", "esta", "este", "exame", "gripe", "na", "nas", "no",
-            "nos", "para", "pela", "pelo", "pendente", "por", "qual", "quais",
-            "que", "seu", "sua", "sintoma", "sintomas", "tratado", "voce",
+            "como", "deve", "essa", "esse", "esta", "este", "exame", "gripe",
+            "nao", "para", "pela", "pelo", "pendente", "por", "qual", "quais",
+            "que", "resposta", "seu", "sua", "sintoma", "sintomas", "tratamento",
+            "validacao", "voce", "fontes", "clinico", "clinicamente",
         }
         has_portuguese_diacritic = bool(re.search(r"[áàâãéêíóôõúç]", text.lower()))
         return has_portuguese_diacritic or bool(tokens & markers)
@@ -181,11 +204,40 @@ class PortugueseToEnglishTranslator:
                     "QUERY_TRANSLATION_MODEL", "Helsinki-NLP/opus-mt-ROMANCE-en"
                 )
                 self._tokenizer = AutoTokenizer.from_pretrained(model_name)
-                self._model = AutoModelForSeq2SeqLM.from_pretrained(model_name)
+                # The official Helsinki-NLP checkpoint uses legacy PyTorch serialization.
+                # Only load checkpoints from sources you explicitly trust.
+                self._model = AutoModelForSeq2SeqLM.from_pretrained(
+                    model_name, weights_only=False
+                )
 
             inputs = self._tokenizer(
                 f">>pt<< {text[:2500]}", return_tensors="pt", truncation=True
             )
+            output = self._model.generate(**inputs, max_new_tokens=512, no_repeat_ngram_size=3)
+            return self._tokenizer.decode(output[0], skip_special_tokens=True).strip()
+        except Exception:
+            return ""
+
+
+class EnglishToPortugueseTranslator:
+    def __init__(self) -> None:
+        self._model = None
+        self._tokenizer = None
+
+    def translate(self, text: str) -> str:
+        if not text:
+            return text
+        try:
+            if self._model is None:
+                from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+
+                model_name = os.getenv("ANSWER_TRANSLATION_MODEL", "Helsinki-NLP/opus-mt-tc-big-en-pt")
+                self._tokenizer = AutoTokenizer.from_pretrained(model_name)
+                self._model = AutoModelForSeq2SeqLM.from_pretrained(
+                    model_name, weights_only=False
+                )
+
+            inputs = self._tokenizer(text[:2500], return_tensors="pt", truncation=True)
             output = self._model.generate(**inputs, max_new_tokens=512, no_repeat_ngram_size=3)
             return self._tokenizer.decode(output[0], skip_special_tokens=True).strip()
         except Exception:

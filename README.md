@@ -162,6 +162,8 @@ uvicorn src.api.main:app --reload
 
 Na primeira execução, o modelo PT→EN será baixado para o cache local. Se a tradução falhar ou o modelo estiver indisponível, a resposta será `no_evidence`; perguntas em inglês seguem diretamente para a busca. Os exemplos sintéticos também estão em inglês para manter consistência com `combined.jsonl`.
 
+O checkpoint oficial usa um formato PyTorch legado; por isso, o carregamento permite desserialização completa. Configure `QUERY_TRANSLATION_MODEL` somente para checkpoints de uma origem confiável.
+
 ## Contexto da entrega
 
 - Documento de/para com os requisitos do desafio, estado implementado, lacunas e links para o projeto: [`docs/DE_PARA_FASE3.md`](docs/DE_PARA_FASE3.md).

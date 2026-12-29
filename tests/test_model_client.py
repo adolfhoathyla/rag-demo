@@ -1,9 +1,11 @@
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
-from src.rag.assistant import RAGAssistant
+from src.rag.assistant import PortugueseToEnglishTranslator, RAGAssistant
 from src.rag.model_client import GeminiLanguageModel
 
 
@@ -63,3 +65,40 @@ def test_assistant_selects_gemini_provider(monkeypatch):
     assistant = RAGAssistant(Path("data/synthetic_medical.jsonl"))
 
     assert isinstance(assistant.language_model, GeminiLanguageModel)
+
+
+def test_translator_loads_legacy_checkpoint_from_trusted_model(monkeypatch):
+    captured = {}
+
+    class Tokenizer:
+        @classmethod
+        def from_pretrained(cls, model_name):
+            captured["tokenizer_model"] = model_name
+            return cls()
+
+        def __call__(self, text, **kwargs):
+            return {"input_ids": [1]}
+
+        def decode(self, output, *, skip_special_tokens):
+            return "How should I handle a pending exam?"
+
+    class Model:
+        @classmethod
+        def from_pretrained(cls, model_name, *, weights_only):
+            captured["model"] = (model_name, weights_only)
+            return cls()
+
+        def generate(self, **kwargs):
+            return [[1]]
+
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(AutoTokenizer=Tokenizer, AutoModelForSeq2SeqLM=Model),
+    )
+    monkeypatch.setenv("QUERY_TRANSLATION_MODEL", "Helsinki-NLP/opus-mt-ROMANCE-en")
+
+    translated = PortugueseToEnglishTranslator().translate("Como lidar com um exame pendente?")
+
+    assert translated == "How should I handle a pending exam?"
+    assert captured["model"] == ("Helsinki-NLP/opus-mt-ROMANCE-en", False)

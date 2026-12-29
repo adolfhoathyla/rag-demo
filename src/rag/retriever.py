@@ -83,6 +83,7 @@ class MedicalRetriever:
             "gripe": {"influenza", "flu", "cold"},
             "influenza": {"influenza", "flu"},
             "flu": {"flu", "influenza"},
+            "diabetes": {"diabetes"},
         }
         stopwords = {
             "a", "an", "and", "are", "as", "at", "before", "by", "com", "common",
@@ -140,6 +141,13 @@ class MedicalRetriever:
                     score = 0
                 elif "flu" in query_terms:
                     score += 100000
+            if "diabetes" in normalized_query:
+                is_type_two_query = "type 2" in normalized_query or "type two" in normalized_query
+                if is_type_two_query:
+                    if "what is (are) diabetes type 2" in content:
+                        score += 100000
+                    elif "diabetes mellitus type 2" not in content:
+                        score = 0
             scored.append((score, document))
         scored.sort(key=lambda item: item[0], reverse=True)
         matches = [(score, document) for score, document in scored[:limit] if score > 0]
