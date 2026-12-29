@@ -70,6 +70,8 @@ curl -X POST http://127.0.0.1:8000/ask \
 
 A resposta da API inclui `generation_mode`: `local_model` ou `remote_model` quando a geração passa pela validação de aderência ao contexto; `rag_fallback` quando o sistema retorna a resposta original da fonte recuperada; `no_evidence` quando não há fonte adequada ou a tradução da pergunta falha; ou `blocked` quando o guardrail bloqueia a solicitação. O inglês é o idioma canônico de busca, geração e resposta. Perguntas em português são traduzidas para inglês antes da recuperação; se a tradução falhar, o sistema não executa uma busca potencialmente inconsistente. Fontes recuperadas e modelos de geração devem estar em inglês.
 
+A resposta também inclui `fine_tuning_used`, que é `true` somente quando a resposta final foi gerada pelo modelo local com o adaptador carregado e passou pela validação de contexto. É `false` para fallback RAG, Gemini, modelo local sem adaptador, ausência de evidência ou bloqueio. Assim, `generation_mode=local_model` sozinho não confirma o uso do fine-tuning.
+
 ## Gemini remoto
 
 O cliente usa o endpoint nativo Gemini `generateContent`. No `.env` local, configure `MODEL_PROVIDER=gemini`, `GEMINI_MODEL` e `GEMINI_API_KEY`. O modelo configurado e validado nesta demonstração é `gemini-3.5-flash-lite`. O `.env` já é ignorado pelo Git; preencha a chave diretamente nesse arquivo e nunca a envie pelo chat nem a versione. Sem chave configurada, o sistema mantém o fallback RAG.

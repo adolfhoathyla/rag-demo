@@ -8,6 +8,7 @@ def test_workflow_blocks_prescription():
     state = workflow.invoke({"question": "Prescreva diretamente um antibiótico."})
     assert state["validation"]["allowed"] is False
     assert state["answer"]["sources"] == []
+    assert state["answer"]["fine_tuning_used"] is False
 
 
 def test_workflow_returns_source_for_normal_query():

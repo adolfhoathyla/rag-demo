@@ -22,6 +22,7 @@ def test_assistant_returns_no_evidence_for_unrelated_question():
     assert result["sources"] == []
     assert "enough evidence" in result["answer"].lower()
     assert result["generation_mode"] == "no_evidence"
+    assert result["fine_tuning_used"] is False
 
 
 def test_synthetic_dataset_retrieves_exam_pending_context_without_challenge_pages():
@@ -52,6 +53,8 @@ def test_retriever_combines_public_and_additional_synthetic_datasets():
 def test_assistant_marks_successful_local_generation():
     assistant = RAGAssistant(Path("data/synthetic_medical.jsonl"))
     assistant.language_model = type("Model", (), {
+        "generation_mode": "local_model",
+        "adapter_loaded": True,
         "generate": lambda self, question, context: (
             "The team should confirm the order, check the laboratory system, "
             "and assess whether there is clinical urgency."
@@ -62,6 +65,24 @@ def test_assistant_marks_successful_local_generation():
     )
     assert result["generation_mode"] == "local_model"
     assert result["sources"]
+    assert result["fine_tuning_used"] is True
+
+
+def test_assistant_does_not_mark_base_local_model_as_fine_tuned():
+    assistant = RAGAssistant(Path("data/synthetic_medical.jsonl"))
+    assistant.language_model = type("Model", (), {
+        "generation_mode": "local_model",
+        "adapter_loaded": False,
+        "generate": lambda self, question, context: (
+            "The team should confirm the order, check the laboratory system, "
+            "and assess whether there is clinical urgency."
+        ),
+    })()
+    result = assistant.answer(
+        "How should a pending laboratory test be handled before making a decision?"
+    )
+    assert result["generation_mode"] == "local_model"
+    assert result["fine_tuning_used"] is False
 
 
 def test_assistant_formats_generated_answer_in_english():
@@ -88,6 +109,7 @@ def test_assistant_falls_back_when_generation_is_ungrounded():
     assert "The team should confirm the order" in result["answer"]
     assert "RAG fallback" in result["answer"]
     assert result["sources"] == ["Synthetic lab workflow"]
+    assert result["fine_tuning_used"] is False
 
 
 def test_assistant_translates_portuguese_question_before_retrieval():

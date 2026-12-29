@@ -54,6 +54,7 @@ class MedicalWorkflow:
             "sources": [],
             "context": "",
             "generation_mode": "blocked",
+            "fine_tuning_used": False,
         }
         self.audit.record("blocked", {"reason": state["validation"]["reason"]})
         return {**state, "answer": answer}

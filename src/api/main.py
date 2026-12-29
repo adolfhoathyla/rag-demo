@@ -20,6 +20,9 @@ class AnswerResponse(BaseModel):
     sources: list[str]
     validation: dict
     generation_mode: str
+    fine_tuning_used: bool = Field(
+        description="True only when the final answer was generated with a loaded local adapter."
+    )
 
 
 @app.get("/health")
@@ -35,4 +38,5 @@ def ask(request: QuestionRequest) -> AnswerResponse:
         sources=state["answer"]["sources"],
         validation=state["validation"],
         generation_mode=state["answer"]["generation_mode"],
+        fine_tuning_used=state["answer"]["fine_tuning_used"],
     )

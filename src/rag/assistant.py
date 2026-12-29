@@ -68,6 +68,7 @@ class RAGAssistant:
         context = "\n\n".join(document.page_content for document in documents)
         sources = list(dict.fromkeys(document.metadata["source"] for document in documents))
         generation_mode = "no_evidence" if not documents else "rag_fallback"
+        fine_tuning_used = False
         if not documents:
             if translation_failed:
                 answer = (
@@ -95,6 +96,10 @@ class RAGAssistant:
                 generation_mode = getattr(
                     self.language_model, "generation_mode", "local_model"
                 )
+                fine_tuning_used = (
+                    generation_mode == "local_model"
+                    and bool(getattr(self.language_model, "adapter_loaded", False))
+                )
                 answer = self._format_generated_answer(generated)
             else:
                 fallback_document = documents[0]
@@ -112,6 +117,7 @@ class RAGAssistant:
             "sources": sources,
             "context": context,
             "generation_mode": generation_mode,
+            "fine_tuning_used": fine_tuning_used,
         }
 
     @staticmethod

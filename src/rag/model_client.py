@@ -14,6 +14,7 @@ class LocalLanguageModel:
     def __init__(self) -> None:
         self._model = None
         self._tokenizer = None
+        self.adapter_loaded = False
         self.adapter_path = Path(os.getenv("FINE_TUNED_MODEL_DIR", "outputs/qlora-adapter"))
         self.base_model = os.getenv("MODEL_NAME", "HuggingFaceTB/SmolLM2-135M-Instruct")
 
@@ -37,6 +38,7 @@ class LocalLanguageModel:
             if self.adapter_path.exists():
                 from peft import PeftModel
                 self._model = PeftModel.from_pretrained(self._model, str(self.adapter_path))
+                self.adapter_loaded = True
 
             if torch.backends.mps.is_available():
                 self._model = self._model.to("mps")
@@ -45,6 +47,7 @@ class LocalLanguageModel:
         except Exception:
             self._model = None
             self._tokenizer = None
+            self.adapter_loaded = False
             return False
 
     def generate(self, question: str, context: str, max_new_tokens: int = 256) -> str:

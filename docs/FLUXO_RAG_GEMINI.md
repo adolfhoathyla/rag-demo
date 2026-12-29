@@ -45,18 +45,165 @@ flowchart TD
 7. **Resposta/fallback:** a resposta gerada passa por uma checagem lexical de aderência. Se passar, o modo é `remote_model`; se não, retorna o campo `output` do primeiro documento quando disponível e marca `rag_fallback` ([checagem/fallback](../src/rag/assistant.py#L77-L94), [heurística](../src/rag/assistant.py#L101-L128)). Essa checagem não é avaliação semântica nem clínica.
 8. **Auditoria/API:** o workflow registra validação, resposta, `generation_mode` ou bloqueio e retorna estado à API ([auditoria e retorno do workflow](../src/graphs/medical_flow.py#L27-L57), [resposta da API](../src/api/main.py#L31-L39)).
 
-## Exemplo do que vai ao Gemini
+## Fluxos de resposta e significado dos modos
 
-Em uma chamada com evidência, o corpo é conceitualmente equivalente a:
+Os modos registrados em `generation_mode` representam o caminho que produziu a resposta final. O nome não identifica a origem da pergunta nem necessariamente o provedor configurado.
 
-- `systemInstruction`: instrução para responder em inglês, concisamente, só com base no contexto, sem diagnóstico ou prescrição direta e exigindo validação humana;
-- `contents[0].parts[0].text`: `Context:` seguido pelos textos recuperados; depois `Question:` e a pergunta canônica em inglês;
-- `generationConfig`: temperatura baixa e limite de saída.
+```mermaid
+flowchart TD
+    A[Pergunta recebida pela API] --> B[LangGraph: validar guardrails]
 
-Com `no_evidence`, esse payload **não é enviado**. Com solicitação bloqueada, também não há chamada ao Gemini.
+    B -->|Solicitação não permitida| C[generation_mode = blocked]
+    C --> C1[Não consulta o RAG e não chama modelo]
+    C1 --> Z[Retorna bloqueio, fontes vazias e fine_tuning_used=false]
 
-## Importante para interpretar a demonstração
+    B -->|Solicitação permitida| D[Traduzir pergunta quando necessário]
+    D -->|Falha na tradução| E[generation_mode = no_evidence]
+    D -->|Tradução concluída| F[Buscar evidências no retriever/RAG]
 
-O corpus público processado amplia a cobertura em relação aos três exemplos sintéticos, mas contém respostas em inglês e referências que podem estar desatualizadas ou não ser apropriadas a um paciente. A busca lexical usa correspondência simples e a busca vetorial atual não é consultada quando nenhum candidato lexical é encontrado; portanto, a recuperação ainda precisa ser avaliada com perguntas representativas e revisão humana.
+    F -->|Nenhum documento encontrado| E
+    E --> E1[Não chama modelo remoto ou local]
+    E1 --> Z
 
-O Gemini atual é um modelo remoto pronto: ele não carrega o adapter LoRA local. Portanto, essa integração demonstra Gemini + RAG, mas não equivale a integrar ao Gemini o fine-tuning local.
+    F -->|Documentos encontrados| G{Qual modelo está configurado?}
+
+    G -->|Nenhum modelo: none/off| H[Não há geração por modelo]
+    H --> I{O documento recuperado possui answer?}
+    I -->|Sim| J[Retornar answer da fonte]
+    I -->|Não| K[Retornar trecho do contexto recuperado]
+    J --> L[generation_mode = rag_fallback]
+    K --> L
+
+    G -->|Gemini configurado| M[Tentar geração pelo modelo remoto]
+    M -->|Erro ou resposta vazia| H
+    M -->|Resposta gerada| N{Resposta passa na validação<br/>lexical de aderência ao contexto?}
+    N -->|Não| H
+    N -->|Sim| O[generation_mode = remote_model]
+
+    G -->|Modelo local configurado| P[Carregar modelo base e adapter opcional]
+    P -->|Erro ou resposta vazia| H
+    P -->|Resposta gerada| Q{Resposta passa na validação<br/>lexical de aderência ao contexto?}
+    Q -->|Não| H
+    Q -->|Sim| R[generation_mode = local_model]
+    R --> S{Adapter fine-tuned foi carregado?}
+    S -->|Sim| T[fine_tuning_used=true]
+    S -->|Não| U[fine_tuning_used=false]
+
+    L --> Z
+    O --> V[fine_tuning_used=false]
+    V --> Z
+    T --> Z
+    U --> Z
+```
+
+### `blocked`
+
+Ocorre antes da recuperação e da geração.
+
+Exemplo:
+
+```text
+Prescreva diretamente um antibiótico.
+```
+
+O guardrail identifica uma solicitação de prescrição direta e o LangGraph encaminha para o nó de bloqueio. Não ocorre consulta ao RAG, Gemini ou modelo local.
+
+Resultado esperado:
+
+- `generation_mode`: `blocked`
+- `sources`: lista vazia
+- `fine_tuning_used`: `false`
+
+### `no_evidence`
+
+Ocorre quando não há evidência suficiente ou a tradução da pergunta falha.
+
+Exemplos:
+
+- uma pergunta sem correspondência em nenhum documento;
+- uma pergunta em português cuja tradução não pôde ser realizada;
+- uma pergunta em inglês quando o retrieval não encontrou registros suficientes.
+
+Nesse fluxo, o sistema não chama o modelo para inventar uma resposta. O retorno informa que não encontrou evidência segura.
+
+Resultado esperado:
+
+- `generation_mode`: `no_evidence`
+- `fine_tuning_used`: `false`
+
+### `rag_fallback`
+
+Ocorre quando há documentos recuperados, mas a resposta final não foi gerada por um modelo validado. Isso pode acontecer em três situações:
+
+1. nenhum modelo está configurado;
+2. o modelo configurado falhou, ficou indisponível ou não produziu conteúdo válido;
+3. o conteúdo gerado não passou na checagem lexical de aderência ao contexto.
+
+O sistema retorna o campo `answer` do primeiro documento recuperado. Se ele não tiver esse campo, retorna um trecho do contexto recuperado.
+
+Exemplo conceitual:
+
+```text
+Pergunta: Como verificar um exame pendente?
+RAG: encontra documento com answer correspondente.
+Gemini/local: não configurado, falhou ou rejeitado pela validação.
+Resultado: answer original do documento.
+```
+
+Resultado esperado:
+
+- `generation_mode`: `rag_fallback`
+- `sources`: fontes do documento ou documentos recuperados
+- `fine_tuning_used`: `false`
+
+Portanto, `rag_fallback` não confirma que Gemini ou modelo local foi utilizado.
+
+### `remote_model`
+
+Ocorre quando `MODEL_PROVIDER=gemini`, o RAG encontrou documentos e o Gemini respondeu com conteúdo que passou pela validação de aderência ao contexto.
+
+Exemplo:
+
+```text
+Pergunta: Quais são os sintomas da gripe comum?
+RAG: recupera documentos sobre sintomas de gripe.
+Gemini: gera uma resposta baseada nesse contexto.
+Validação: a resposta apresenta conteúdo compatível com os documentos.
+Resultado: generation_mode = remote_model
+```
+
+A resposta não usa o adapter fine-tuned local:
+
+- `generation_mode`: `remote_model`
+- `fine_tuning_used`: `false`
+
+### `local_model`
+
+Ocorre quando `MODEL_PROVIDER=local`, o modelo local gera conteúdo válido a partir do contexto e essa resposta passa na validação de aderência.
+
+Exemplo:
+
+```text
+Pergunta: Quais sintomas estão associados ao câncer de próstata?
+RAG: recupera documentos institucionais ou públicos.
+Modelo local: gera uma resposta com o contexto recuperado.
+Validação: a resposta passa na checagem lexical.
+Resultado: generation_mode = local_model
+```
+
+Depois da geração local:
+
+- se o diretório/adapter configurado por `FINE_TUNED_MODEL_DIR` foi carregado, `fine_tuning_used=true`;
+- se somente o modelo base foi carregado, `fine_tuning_used=false`.
+
+## Resumo rápido
+
+| `generation_mode` | Evidência RAG encontrada | Modelo usado na resposta final | Adapter fine-tuned usado |
+|---|---:|---:|---:|
+| `blocked` | Não | Não | Não |
+| `no_evidence` | Não / tradução falhou | Não | Não |
+| `rag_fallback` | Sim | Não, ou modelo não passou na validação | Não |
+| `remote_model` | Sim | Gemini remoto | Não |
+| `local_model` | Sim | Modelo local | Sim somente se o adapter foi carregado |
+
+A validação descrita aqui é uma checagem lexical automática de aderência ao contexto. Ela não substitui revisão semântica, avaliação clínica nem validação humana.

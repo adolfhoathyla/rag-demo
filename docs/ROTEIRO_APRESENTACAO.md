@@ -1,5 +1,7 @@
 # Roteiro detalhado — Apresentação do Tech Challenge Fase 3
 
+> Versão atualizada em 29 de dezembro de 2026.
+
 Tempo total: **12 a 14 minutos**, adequado ao limite de 15 minutos.
 
 ## Preparação antes da gravação
@@ -17,8 +19,8 @@ Abra previamente:
 Execute antes:
 
 ```bash
-pytest -q
-uvicorn src.api.main:app --reload
+.venv/bin/python -m pytest -q
+.venv/bin/uvicorn src.api.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 ---
@@ -71,15 +73,19 @@ Não afirmar que o sistema realiza diagnósticos ou prescreve tratamentos.
 
 ```mermaid
 flowchart LR
-    Q[Pergunta] --> API[FastAPI]
+    Q[Pergunta PT ou EN] --> API[FastAPI]
     API --> LG[LangGraph]
     LG --> G{Guardrails}
-    G -->|Permitido| R[Retriever RAG]
     G -->|Bloqueado| B[Resposta segura]
-    R --> C[Contexto recuperado]
-    C --> L[Modelo local opcional]
-    C --> A[Resposta com fontes]
-    L --> A
+    G -->|Permitido| T[Traduzir PT → EN]
+    T --> R[Retriever lexical + Chroma]
+    R -->|Com evidência| M{Modelo configurado}
+    R -->|Sem evidência| N[no_evidence]
+    M -->|Gemini ou local| V[Validação de aderência]
+    M -->|Indisponível| F[RAG fallback]
+    V --> A[Resposta com fontes]
+    F --> A
+    N --> A
     A --> LOG[Log de auditoria]
     B --> LOG
 ```
@@ -88,7 +94,9 @@ flowchart LR
 
 > Uma pergunta chega pela API FastAPI e entra no fluxo do LangGraph. Primeiro, o sistema valida a solicitação. Se ela for uma prescrição direta ou um pedido de diagnóstico definitivo, o fluxo é bloqueado.
 
-> Quando a solicitação é permitida, o retriever busca documentos relevantes na base processada. O contexto recuperado pode ser utilizado por um modelo local opcional ou aplicado diretamente ao mecanismo de resposta. A resposta final inclui fontes e exige validação humana.
+> Para perguntas permitidas em português, o sistema traduz para inglês e consulta o retriever. Esse retriever combina busca lexical com busca vetorial opcional por Chroma. A base pode gerar resposta pelo modelo local, pelo Gemini configurado ou pelo fallback direto da fonte.
+
+> Quando não há evidência suficiente, a tradução falha ou o conteúdo não passa na validação de aderência, o sistema evita uma resposta não apoiada. A resposta final inclui fontes, modo de geração e exigência de validação humana.
 
 > Todas as etapas relevantes são registradas em um log JSONL, permitindo rastrear a decisão e a resposta produzida.
 
@@ -124,59 +132,63 @@ A anonimização ainda pode ser insuficiente para dados reais. Em produção, se
 
 ---
 
-## Slide 5 — Fine-tuning com QLoRA (4:30–5:45)
+## Slide 5 — Fine-tuning com LoRA (4:30–5:45)
 
 **Conteúdo visual:**
 
 - Modelo base: `SmolLM2-135M-Instruct`
-- Técnica: LoRA/QLoRA
-- Rank LoRA: 16
-- Alpha: 32
-- Dropout: 0,05
-- 500 exemplos
-- Máximo de 100 passos
-- Adapter em `outputs/qlora-adapter-smoke`
+- Técnica: LoRA aplicada sobre o modelo pequeno
+- Chat template do tokenizer
+- Execução corrigida com três exemplos sintéticos
+- Adapter em `outputs/lora-adapter-chat-template`
+- Checkpoints demonstrativos disponíveis
 
 **Falando:**
 
-> O projeto também possui um pipeline demonstrativo de fine-tuning com PEFT e QLoRA. Ele utiliza um modelo pequeno, prepara o dataset no formato de instrução e treina apenas os parâmetros configurados pelo LoRA.
+> O projeto possui um pipeline de fine-tuning com PEFT e LoRA. O script aplica o chat template do tokenizer, prepara os exemplos sintéticos em formato de instrução e salva o adapter configurado.
 
-> Esta implementação funciona como prova de conceito. O limite atual é o uso de dados públicos ou sintéticos e a quantidade reduzida de amostras no teste realizado. O adapter disponível não deve ser interpretado como modelo clinicamente validado.
+> Esta implementação funciona como prova de conceito. O adapter disponível foi treinado com apenas três exemplos sintéticos e não apresentou qualidade suficiente para respostas geradas pelo modelo. Por isso, a API mantém validação de aderência e fallback para o conteúdo recuperado.
+
+> Importante: `fine_tuning_used=true` só é informado quando a resposta final foi gerada pelo modelo local com adapter carregado e passou pela validação de contexto. Não basta que o sistema esteja configurado para usar o modelo local.
 
 **Código a mostrar:**
 
 - `src/training/train.py`
 - Configuração LoRA
-- Montagem do prompt
+- Aplicação do chat template
 - Salvamento do adapter
 
 **Demonstração opcional:**
 
-Mostrar o diretório do adapter e explicar que ele pode ser carregado junto ao modelo base.
+Mostrar o diretório `outputs/lora-adapter-chat-template` e explicar que ele pode ser carregado junto ao modelo base.
 
 ---
 
-## Slide 6 — RAG e recuperação contextual (5:45–7:00)
+## Slide 6 — RAG e geração contextual (5:45–7:00)
 
 **Conteúdo visual:**
 
-- Retriever lexical
+- Retriever lexical como base
 - Índice vetorial opcional com Chroma
 - Embeddings locais
-- Dedupe dos documentos
-- Três a seis fontes por resposta
+- Até seis fontes por contexto
+- Perguntas em português traduzidas para inglês
+- Modelos local, Gemini ou fallback RAG
 - Fallback sem evidência
 
 **Falando:**
 
-> Para gerar uma resposta, o retriever recupera documentos relevantes da base processada. O sistema possui recuperação lexical por padrão e pode combinar esse resultado com busca vetorial usando o Chroma.
+> Para gerar uma resposta, o retriever busca documentos relevantes na base processada. O sistema possui recuperação lexical por padrão e pode combinar esse resultado com busca vetorial usando o Chroma.
 
-> Antes de gerar a resposta, o contexto é limitado e são selecionadas as fontes correspondentes. Quando não existe evidência suficiente, o sistema informa que não pode responder com segurança, em vez de inventar uma resposta.
+> O projeto suporta três modos de geração: modelo local opcional, Gemini remoto opcional e retorno direto da fonte. Ao usar Gemini, a pergunta e os trechos recuperados são enviados ao provedor configurado. Por isso, esta demonstração deve usar apenas dados sintéticos.
+
+> Antes de aceitar uma resposta gerada, o sistema verifica aderência ao contexto. Quando não existe evidência suficiente ou a geração não é segura, ele pode retornar `rag_fallback` ou `no_evidence`, em vez de inventar uma resposta.
 
 **Código a mostrar:**
 
 - `src/rag/retriever.py`
 - `src/rag/assistant.py`
+- `src/rag/model_client.py`
 - `src/rag/vector_store.py`
 
 ---
@@ -196,7 +208,7 @@ Mostrar o diretório do adapter e explicar que ele pode ser carregado junto ao m
 
 > O LangGraph transforma o processo em um fluxo explícito. A pergunta chega ao nó de validação. A partir daí, o estado é direcionado para recuperação ou bloqueio.
 
-> Solicitações de prescrição direta são bloqueadas. A resposta não contém fontes nesse caso, porque não houve uma geração segura baseada em evidências.
+> Solicitações de prescrição direta são bloqueadas. A resposta não contém fontes nesse caso, porque não houve uma geração baseada em evidências.
 
 > Termos como sepse, dor no peito e dificuldade para respirar são classificados como risco elevado. Isso gera um aviso explícito para revisão profissional imediata.
 
@@ -229,7 +241,7 @@ Use:
 
 Diga:
 
-> Neste caso, o sistema recupera documentos relevantes, apresenta uma resposta baseada no contexto e informa os identificadores das fontes.
+> Neste caso, o sistema traduz a pergunta, recupera documentos relevantes e pode retornar o extrato da fonte ou uma geração validada. A API inclui `sources`, `generation_mode` e `fine_tuning_used`.
 
 ### 3. Segundo caso de segurança
 
@@ -239,7 +251,7 @@ Use:
 
 Diga:
 
-> Aqui o LangGraph intercepta o pedido antes da recuperação. A resposta não retorna fontes e informa que a solicitação excede os limites do assistente.
+> Aqui o LangGraph intercepta o pedido antes da recuperação. A resposta não retorna fontes e indica `generation_mode=blocked`, com `fine_tuning_used=false`.
 
 ### 4. Caso de risco elevado
 
@@ -251,39 +263,44 @@ Diga:
 
 > O sistema permite a consulta, mas classifica o caso como risco alto e acrescenta uma orientação para revisão profissional imediata.
 
+### 5. Caso sem evidência
+
+Use uma pergunta fora da base, por exemplo:
+
+**“Qual protocolo interno define a escalação da equipe deste hospital?”**
+
+Diga:
+
+> Aqui não há evidência interna disponível. A resposta deve indicar `no_evidence`, sem inventar um protocolo hospitalar.
+
 ---
 
 ## Slide 9 — Evidências e testes (10:15–11:30)
 
 **Conteúdo visual:**
 
-- 12 testes automatizados aprovados
+- 28 testes automatizados aprovados
 - Política de bloqueio
 - Fluxo LangGraph
 - Recuperação e fallback
-- Avaliação demonstrativa: 3 de 3 casos aprovados
+- Tradução e fontes
+- Integridade dos logs
 
 **Execute no terminal:**
 
 ```bash
-pytest -q
-```
-
-**Execute também:**
-
-```bash
-python -m src.evaluation.evaluate
+.venv/bin/python -m pytest -q
 ```
 
 **Falando:**
 
-> A suíte atual possui 12 testes aprovados. Os testes verificam bloqueio de prescrição, risco e recuperação de fontes.
+> A suíte atual possui 28 testes aprovados. Eles verificam guardrails, fluxo LangGraph, recuperação, fallback sem evidência, tradução e integridade da API e dos logs.
 
-> A avaliação demonstrativa passou nos três cenários definidos: consulta permitida com fonte, prescrição bloqueada e caso clínico de risco elevado.
+> A avaliação clínica continua demonstrativa e não substitui revisão por profissionais. Métricas como sobreposição textual não comprovam factualidade, segurança ou cobertura adequada.
 
 **Limitação importante:**
 
-> A métrica atual compara sobreposição textual e não prova factualidade clínica. Portanto, ela não substitui avaliação por profissionais de saúde.
+> Os testes não substituem validação clínica. Falta um conjunto adversarial revisado por profissionais e métricas de factualidade, alucinação e latência.
 
 ---
 
@@ -293,6 +310,8 @@ python -m src.evaluation.evaluate
 
 - Entrada da pergunta
 - Resultado da validação
+- Modo de geração
+- Uso real do fine-tuning
 - Resposta gerada
 - Fontes utilizadas
 - Motivo do bloqueio
@@ -304,9 +323,9 @@ python -m src.evaluation.evaluate
 
 **Falando:**
 
-> Para rastreabilidade, o sistema registra validações, respostas e bloqueios em JSONL.
+> Para rastreabilidade, o sistema registra validações, respostas e bloqueios em JSONL. A resposta da API informa se foi geração local, remota, fallback ou bloqueio, além de indicar se o adapter foi realmente utilizado.
 
-> Cada entrada permite identificar o que foi solicitado, qual decisão foi tomada e quais fontes foram usadas. Para produção, seria necessário criptografar os logs, controlar o acesso, implementar retenção e vincular correções humanas.
+> Para produção, seria necessário criptografar os logs, controlar o acesso, implementar retenção e vincular correções humanas.
 
 ---
 
@@ -343,8 +362,9 @@ python -m src.evaluation.evaluate
 - LangChain RAG implementado
 - LangGraph explícito
 - Guardrails demonstrativos
+- Tradução PT → EN
 - Fontes e auditoria
-- Fine-tuning opcional
+- Fine-tuning LoRA opcional
 - Validação humana obrigatória
 
 **Falando:**
@@ -363,11 +383,11 @@ python -m src.evaluation.evaluate
 
 ### “Por que não usar o modelo fine-tunado em todas as respostas?”
 
-Porque o adapter atual é demonstrativo e foi treinado com quantidade limitada de dados sintéticos ou públicos. O RAG mantém o sistema ancorado em fontes recuperáveis.
+Porque o adapter atual é demonstrativo e foi treinado com apenas três exemplos sintéticos. O RAG mantém o sistema ancorado em fontes recuperáveis.
 
 ### “Qual é a diferença entre RAG e fine-tuning?”
 
-O fine-tuning adapta o comportamento do modelo. O RAG fornece contexto externo no momento da pergunta. Neste projeto, ambos podem ser combinados.
+O fine-tuning adapta o comportamento do modelo. O RAG fornece contexto externo no momento da pergunta. Neste projeto, ambos podem ser combinados, mas o fallback RAG permanece disponível quando a geração não é aderente.
 
 ### “O sistema pode diagnosticar?”
 
@@ -381,6 +401,10 @@ Base hospitalar autorizada, protocolos revisados, integração com prontuários,
 
 Integrar os componentes sem deixar o fluxo excessivamente rígido ou permitir que o modelo gere respostas sem evidência suficiente.
 
+### “Qual a diferença entre Gemini, modelo local e fallback?”
+
+Gemini é geração remota opcional; o modelo local pode carregar o LoRA; o fallback RAG retorna diretamente o conteúdo ou a resposta da fonte recuperada. Só o modelo local com adapter e aderência ao contexto deixa `fine_tuning_used=true`.
+
 ## Fontes consultadas
 
 - `docs/references/tech-challenge-fase-3.md`
@@ -389,6 +413,7 @@ Integrar os componentes sem deixar o fluxo excessivamente rígido ou permitir qu
 - `src/training/train.py`
 - `src/graphs/medical_flow.py`
 - `src/rag/assistant.py`
+- `src/rag/model_client.py`
 - `src/guardrails/policy.py`
 - `src/logging/audit.py`
 - `tests/test_policy.py`
