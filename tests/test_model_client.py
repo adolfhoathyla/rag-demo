@@ -67,6 +67,14 @@ def test_assistant_selects_gemini_provider(monkeypatch):
     assert isinstance(assistant.language_model, GeminiLanguageModel)
 
 
+def test_assistant_defaults_to_gemini_provider(monkeypatch):
+    monkeypatch.delenv("MODEL_PROVIDER", raising=False)
+    monkeypatch.setenv("USE_LOCAL_MODEL", "false")
+    assistant = RAGAssistant(Path("data/synthetic_medical.jsonl"))
+
+    assert isinstance(assistant.language_model, GeminiLanguageModel)
+
+
 def test_translator_loads_legacy_checkpoint_from_trusted_model(monkeypatch):
     captured = {}
 

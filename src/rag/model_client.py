@@ -90,7 +90,7 @@ class GeminiLanguageModel:
 
     def __init__(self) -> None:
         self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
-        self.model = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+        self.model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
     def generate(self, question: str, context: str, max_new_tokens: int = 256) -> str:
         if not self.api_key:

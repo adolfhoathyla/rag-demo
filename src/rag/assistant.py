@@ -26,7 +26,7 @@ class RAGAssistant:
             additional_dataset_paths=additional_dataset_paths,
         )
         self.vector_store = None
-        provider = os.getenv("MODEL_PROVIDER", "").strip().lower()
+        provider = os.getenv("MODEL_PROVIDER", "gemini").strip().lower()
         use_local = os.getenv("USE_LOCAL_MODEL", "false").lower() == "true"
         if provider == "gemini":
             self.language_model = GeminiLanguageModel()

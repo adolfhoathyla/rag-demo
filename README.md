@@ -74,20 +74,26 @@ A resposta também inclui `fine_tuning_used`, que é `true` somente quando a res
 
 ## Gemini remoto
 
-O cliente usa o endpoint nativo Gemini `generateContent`. No `.env` local, configure `MODEL_PROVIDER=gemini`, `GEMINI_MODEL` e `GEMINI_API_KEY`. O modelo configurado e validado nesta demonstração é `gemini-3.5-flash-lite`. O `.env` já é ignorado pelo Git; preencha a chave diretamente nesse arquivo e nunca a envie pelo chat nem a versione. Sem chave configurada, o sistema mantém o fallback RAG.
+A geração remota com Gemini é o provedor padrão. O cliente usa o endpoint nativo `generateContent` e, por padrão, o modelo `gemini-3.5-flash-lite`. Copie `.env.example` para `.env` e preencha `GEMINI_API_KEY` diretamente no arquivo local; `.env` é ignorado pelo Git. Não envie nem versione a chave. Também é possível alterar o modelo com `GEMINI_MODEL` ou escolher explicitamente outro provedor com `MODEL_PROVIDER` (`gemini`, `local` ou `none`). Se a chave estiver ausente ou o serviço falhar, a aplicação mantém a resposta de fallback do RAG.
 
 Use apenas perguntas e contextos sintéticos nesta demonstração. O modo Gemini envia ao Google a pergunta e os trechos recuperados. Referências: [API GenerateContent](https://ai.google.dev/api/generate-content) e [modelos Gemini](https://ai.google.dev/gemini-api/docs/models).
 
 ## Fine-tuning opcional
 
 ```bash
-pip install -e '.[training]'
-python src/training/train.py \
-  --dataset data/synthetic_medical.jsonl \
+pip install -e '.[training]' \
+  && python src/training/train.py \
+  --dataset data/processed/splits/train.jsonl \
+  --validation-dataset data/processed/splits/validation.jsonl \
   --model HuggingFaceTB/SmolLM2-135M-Instruct \
-  --output outputs/lora-adapter-chat-template \
-  --max-samples 3 \
+  --method qlora \
+  --output outputs/qlora-adapter \
+  --max-samples 500 \
+  --max-validation-samples 100 \
   --max-steps 100
+```
+
+`--method qlora` usa quantização 4-bit NF4 e exige CUDA/NVIDIA com `bitsandbytes`. Em CPU ou Apple Silicon, use `--method lora`. O treino mede `eval_loss` no conjunto de validação e salva o melhor modelo ao fim.
 
 Atenção: esta configuração é uma demonstração. Para produção, use treino completo e avaliação clínica separada.
 
@@ -96,11 +102,11 @@ Após o treinamento:
 ```bash
 export USE_LOCAL_MODEL=true
 export BASE_MODEL_NAME=HuggingFaceTB/SmolLM2-135M-Instruct
-export FINE_TUNED_MODEL_DIR=outputs/lora-adapter-chat-template
+export FINE_TUNED_MODEL_DIR=outputs/qlora-adapter
 uvicorn src.api.main:app --reload
 ```
 
-O script aplica o chat template do tokenizer e usa LoRA (não QLoRA). A execução corrigida disponível em `outputs/lora-adapter-chat-template` foi treinada com somente três exemplos sintéticos; serve para demonstrar o fluxo e não mostrou qualidade suficiente para respostas geradas. A API deve manter o fallback para a resposta da fonte quando a geração não passa pela validação de aderência. Não use dados reais sem anonimização formal, base legal e revisão institucional.
+A API mantém o fallback para a resposta da fonte quando a geração não passa pela validação de aderência. Não use dados reais sem anonimização formal, base legal e revisão institucional.
 
 ## Testes
 
